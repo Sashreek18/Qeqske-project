@@ -6,7 +6,10 @@ Empirical security evaluation of HCL Software's **QEQSKE** (*Quantum-Enabled Qua
 - **Faculty Supervisor:** Prof. Rajib Mall
 - **Industry Partner:** HCL Software
 - **Team:** Sri Surya Srikar, Sashreek Kandagatla, Sane Yateesh Reddy
-- **Dataset:** 1,106,944 quantum random numbers from the Australian National University (ANU) QRNG API (`qrng_combined.txt`, uint16 stream)
+- **Datasets:**
+  - `1,106,944` `uint16` quantum random numbers from the Australian National University (ANU) QRNG API (`qrng_combined.txt`)
+  - `9,427,088` raw quantum bits (`589,193` `uint16` integers) from HCL Software's IBMQ superconducting QRNG (`fixbit-IBMQ.txt` / `ibmq_qrng_uint16.txt`)
+- **Final Capstone Deliverables:** [CSD493_Final_Report_QEQSKE.docx](CSD493_Final_Report_QEQSKE.docx), [REPORT_NOTES.md](REPORT_NOTES.md), and publication figures in [`figures/`](figures/) ([figures/make_figures.py](figures/make_figures.py))
 
 ---
 
@@ -323,6 +326,24 @@ To test whether the toy `decrypt_it` weight leak survives at real post-quantum p
 
 ---
 
+### 3.6 Multi-QRNG Validation (HCL IBMQ), Full 15-Test NIST SP 800-22, and Per-Coefficient / Column Targets
+
+1. **Full 15-Test NIST SP 800-22 Suite (`nist_sp800_22_full15.py`, `results/nist_sp800_22_full15.json`):**
+   - **Single `1M`-bit slices (`α = 0.01`):** ANU optical QRNG (`qrng_combined.txt`), HCL IBMQ superconducting QRNG (`fixbit-IBMQ.txt`), and `MT19937` each pass **`13/15`** tests (`Tests 14–15` Random Excursions / Variant are marked ineligible on `1M` bits because `J < 500` cycles).
+   - **Multi-block `1M`-bit consistency:** Across `9×1M` blocks, ANU passes **`100%`** of eligible blocks and IBMQ passes at **`8/9–9/9`** (`5/6` on Test 14) alongside `MT19937` (`3×1M`, `2/3` on Test 7). Evaluating the full `9,427,088`-bit IBMQ stream yields `J = 1,743` cycles and passes both **Test 14 (`min p = 0.0911`)** and **Test 15 (`min p = 0.2709`)** cleanly.
+2. **Multi-QRNG Attack A Distinguisher (`attack_a_ibmq.py`, `results/attack_a_ibmq.json`):**
+   - **IBMQ vs. `MT19937` (`197,632` matched `uint16`/source):** Classical `Random Forest 49.84%`, `SVM 49.93%`, `XGBoost 49.64%`; Sequence `LSTM 48.50%`, `GRU 46.60%`, `Transformer 48.20%` — indistinguishable from random chance.
+   - **IBMQ Superconducting vs. ANU Optical (`589,193` matched `uint16`/source):** Classical `RF 50.15%`, `SVM 50.73%`, `XGBoost 49.92%`; Sequence `LSTM 50.50%`, `GRU 50.70%`, `Transformer 48.30%` — two physically distinct QRNG architectures remain mutually indistinguishable.
+3. **HCL IBMQ 5,000-Trial Toy & Scaled `ML-KEM-512` Replication (`Apple M2`, `run_ibmq_experiments.py`):**
+   - **Toy `decrypt_it` (`results/decrypt_leak_5000_ibmq_mac_arm64.json`, `52.52%` baseline, `wraps = 8`):** Clean uninstrumented capture reproduces the timing leak at **`65.28% ± 1.26%`** (`Gradient Boosting`, `ρ = +0.3939`, `R² = +0.2382` `MLP`, `p < 1/201`), while `tracemalloc` amplifies it to **`82.88%`** (`Logistic Regression`, `R² = +0.6811`, `ρ = +0.7970`).
+   - **Toy `decrypt_it_constant_time` (`results/decrypt_ct_leak_5000_ibmq_mac_arm64.json`):** Eliminates detectable leakage (**`52.54%`** `Logistic Regression` vs. `52.52%` baseline, `ρ = +0.0205`, `p = 0.0647`, all `R² < 0`) at our measurement resolution.
+   - **Scaled `ML-KEM-512 QEQSKE-Variant` (`results/mlkem512_qeqske_ibmq_mac_arm64_decrypt_leak_5000.json`, `n=256, k=2`, `245,000` IBMQ draws, `wraps = 0`, `s_hat` zeros `0.03/512`):** Clean `decaps` stays strictly at baseline (**`51.65%`** `SVM` vs. **`51.60%`** baseline, `ρ = -0.0123`, `p = 0.9552`, all `R² < 0`) and `s[0][0]` sign stays at baseline (**`65.90%`** vs. **`65.92%`**, `p = 0.8856`), bounded by Apple M2's **`2.0 µs`** positive-control detection floor.
+4. **Per-Coefficient, Column-Weight & Chosen-Ciphertext Probe Analysis (`attack_c_coeff_column_targets.py`, `results/coeff_column_leak_5000.json`):**
+   - **Passive per-coefficient / column targets (`5,000` trials):** Individual coefficient nonzero indicators yield small balanced-accuracy lifts over chance under original `decrypt_it` (`max 56.65%` on Linux `i9`, `MI = 0.0227 bits`; `max 59.80%` on IBMQ M2, `MI = 0.0292 bits`), collapsing to chance under `decrypt_it_constant_time` (`50.09%`, `MI = 0.0018 bits`).
+   - **Active chosen-ciphertext single-coefficient probe (`300` trials, `88.00%` baseline):** Original `decrypt_it` amplifies to **`95.44%`** (`81.07%` balanced accuracy, `ρ = +0.4792`), whereas `decrypt_it_constant_time` drops cleanly to baseline (**`88.00%`**, `50.00%` balanced accuracy, `ρ = +0.0902`, `p = 0.1190`).
+
+---
+
 ## Changes after Linux rerun
 
 1. **Linux `n=256` Positive-Control Floor Revised (`2.0 µs` Apple M2 → `5.0 µs` Linux `i9-12900K`):** Earlier text bounded the Linux `n=256` `kyber-py` null with Apple M2's `2.0 µs` floor (`results/mlkem512_positive_control_5000.json`). Re-running the graded positive control natively on Linux (`results/mlkem512_positive_control_5000_linux_i9.json`) revealed that `2.0 µs` is **undetectable** on Linux `i9-12900K` under `powersave` (`51.98%` Raw, `p = 0.5522`; `41.3 µs` raw IQR vs. `16.3 µs` on Apple M2). The Linux detection floor is **`5.0 µs`** (`54.36%` Raw `MLP`, `ρ_bin = +0.0844`, `p < 1/201`), so all Linux `n=256` null claims are now strictly scoped to `< 5.0 µs`.
@@ -352,7 +373,13 @@ To test whether the toy `decrypt_it` weight leak survives at real post-quantum p
 | `Large_Scale_Run_Script.py` | Extended 12-step runner across full QRNG dataset, Attack A/B/C pipelines, system comparison, and metadata collection. |
 | `reproduce_all.py` | One-command reproduction runner (`--mode fast` for checks/comparisons/detrending + JSON audit; `--mode full` for full end-to-end re-execution; timed run logged in `results/reproduce_all_fast_log.json`). |
 | `generate_audit_evidence.py` | Generates audit evidence files `results/tier1c_zero_column_analysis.json`, `results/break_poc_and_algebraic_lwe.json`, and `results/reproduce_all_fast_log.json`. |
+| `nist_sp800_22_full15.py` | Full 15-test NIST SP 800-22 battery across ANU optical (`17.7M` bits), HCL IBMQ (`9.43M` bits), and `MT19937` (`results/nist_sp800_22_full15.json`). |
+| `attack_a_ibmq.py` | Attack A 6-model multi-QRNG distinguishers (`IBMQ vs. MT19937` and `IBMQ vs. ANU Optical`, `results/attack_a_ibmq.json`). |
+| `run_ibmq_experiments.py` | Orchestrates 5,000-trial IBMQ toy `decrypt_it`, `decrypt_it_constant_time`, and `ML-KEM-512 QEQSKE-Variant` evaluations on Apple M2. |
+| `attack_c_coeff_column_targets.py` | Evaluates per-coefficient nonzero, column-weight, and active chosen-ciphertext probe targets (`results/coeff_column_leak_5000.json`). |
+| `figures/make_figures.py` | Generates publication-quality 300-DPI figures in `figures/` reading strictly from `results/*.json`. |
 | `PAPER_OUTLINE.md` | Paper-ready structured manuscript outline covering threat model, related work, methodology, all verified results, and explicit limitations. |
+| `CSD493_Final_Report_QEQSKE.docx` / `REPORT_NOTES.md` | Final B.Tech capstone report (`.docx`) formatted to SNU specifications, plus audit notes documenting Midsem corrections, codebase discrepancies, and bibliography verification. |
 
 ### Self-Audit, Attack Suites & Side-Channel Pipelines
 | Script | Purpose |
@@ -431,6 +458,13 @@ python3 stress_test_traces.py
 # ML-KEM-512 detrending & n=256 positive control sensitivity sweep
 python3 attack_c_mlkem_decrypt_5000.py --detrend-existing
 python3 attack_c_mlkem_decrypt_5000.py --positive-control --n-trials 5000 --tag linux_i9
+
+# HCL IBMQ multi-QRNG, full 15-test NIST SP 800-22, per-coeff/column targets & figures
+python3 nist_sp800_22_full15.py
+python3 attack_a_ibmq.py
+python3 run_ibmq_experiments.py
+python3 attack_c_coeff_column_targets.py
+python3 figures/make_figures.py
 ```
 
 ---
@@ -455,3 +489,6 @@ python3 attack_c_mlkem_decrypt_5000.py --positive-control --n-trials 5000 --tag 
 | Attack C Real Hardware Power/Cache Traces | Pending HCL Access | Requires physical oscilloscope / hardware PMU counters |
 | Attack D (Fault Injection) | Out of Scope (Ignored) | Excluded per project scope; `attack_d_cca_mismatch.py` retained as appendix CCA note |
 | **Scale to `n=256` (ML-KEM vs. QEQSKE, Detrending & Positive Control)** | **Complete** | **Both `seed=42` (`52.12%` / `51.09%`, `results/mlkem512_comparison_summary.md`; detrended `52.01%` / `51.03%`, `results/mlkem512_detrend_comparison_summary.md`) and fresh `seed=1337` (`51.89%` / `52.52%`, `results/mlkem512_linux_i9_seed1337_comparison_summary.md`) stay at baseline. Bounded by the Linux `5.0 µs` floor (`54.36%`, `p < 1/201`, `results/mlkem512_positive_control_5000_linux_i9_summary.md`) — higher than Apple M2's `2.0 µs` floor (`results/mlkem512_positive_control_5000_summary.md`).** |
+| **HCL IBMQ Multi-QRNG & Full 15-Test NIST SP 800-22 Suite** | **Complete** | **IBMQ passes `13/15` on `1M` slices & full Random Excursions (`J = 1,743`, `results/nist_sp800_22_full15.json`); Attack A shows `46.60–50.73%` vs. MT19937 & ANU (`results/attack_a_ibmq.json`); Apple M2 replicates toy leak (`65.28%`), CT null (`52.54%`), and `n=256` ML-KEM null (`51.65%`, `wraps = 0`) (`results/decrypt_leak_5000_ibmq_mac_arm64.json`, `results/mlkem512_qeqske_ibmq_mac_arm64_decrypt_leak_5000.json`).** |
+| **Per-Coefficient, Column & Chosen-Ciphertext Targets** | **Complete** | **Passive nonzero coeff max `56.65–59.80%` bal. acc. (`0.023–0.029` MI bits) on leaky vs. chance on CT (`50.09%`); active CCA single-coeff probe `95.44%` leaky vs. `88.00%` baseline (`50.00%` bal. acc.) on CT (`results/coeff_column_leak_5000.json`).** |
+| **Final Capstone Report & Publication Figures** | **Complete** | **[CSD493_Final_Report_QEQSKE.docx](CSD493_Final_Report_QEQSKE.docx), [REPORT_NOTES.md](REPORT_NOTES.md), and [figures/make_figures.py](figures/make_figures.py) (`figures/*.png`).** |

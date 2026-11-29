@@ -64,14 +64,19 @@ def best_model_entry(clf_dict: dict, metric: str = "accuracy"):
 
 def make_fig3_1_architecture():
     d_recollect = load_json("decrypt_leak_5000_linux_i9_recollect.json")
+    d_ibmq = load_json("decrypt_leak_5000_ibmq_mac_arm64.json")
+    d_nist = load_json("nist_sp800_22_full15.json")
     d_mlkem = load_json("mlkem512_decrypt_leak_5000.json")
     d_sr = load_json("stress_test_traces_5000.json")
 
     n_qrng = d_recollect["qrng_stream"]["dataset_size"]
+    n_ibmq = d_ibmq["qrng_stream"]["dataset_size"]
     n_toy = d_recollect["experiment"]["n_trials"]
     toy_n = d_recollect["experiment"]["n"]
     toy_k = d_recollect["experiment"]["k"]
     wraps_toy = d_recollect["qrng_stream"]["wraps"]
+    wraps_ibmq = d_ibmq["qrng_stream"]["wraps"]
+    n_nist_tests = d_nist["single_slice_1m"]["anu_qrng"]["total_tests"]
     n_mlkem = d_mlkem["experiment"]["n_trials"]
     ml_n = d_mlkem["experiment"]["n"]
     ml_k = d_mlkem["experiment"]["k"]
@@ -121,7 +126,7 @@ def make_fig3_1_architecture():
         19,
         15,
         "1. Randomness Source",
-        f"ANU QRNG Stream\n({n_qrng:,} uint16 draws)\nvs. MT19937 Baseline\n(Toy n={n_toy}: wraps={wraps_toy})",
+        f"ANU Optical ({n_qrng:,})\nHCL IBMQ ({n_ibmq:,})\nuint16 vs. MT19937\nToy n={n_toy} (wraps: {wraps_toy}/{wraps_ibmq})",
         fc="#EEF6FF",
         ec="#1F4E79",
     )
@@ -167,7 +172,7 @@ def make_fig3_1_architecture():
         29,
         15,
         "Attacks A & B: RNG Quality Tests",
-        "NIST 5-test statistical suite\nAttack A: 6-model QRNG vs. MT ML\nAttack B: Autoencoder entropy ratio\n(Quality tests, NOT side-channel)",
+        f"Full {n_nist_tests}-test NIST SP 800-22 suite\nAttack A: 6-model ANU/IBMQ vs. MT ML\nAttack B: Autoencoder entropy ratio\n(Quality tests, NOT side-channel)",
         fc="#F5F3FA",
         ec="#5B3A8C",
     )
@@ -220,54 +225,77 @@ def make_fig3_1_architecture():
 
 
 def make_fig5_1_attack_a_rng():
-    d = load_json("attack_a_level1_full_stats.json")
+    d_anu = load_json("attack_a_level1_full_stats.json")
+    d_ibmq = load_json("attack_a_ibmq.json")
     models = ["Random Forest", "SVM", "XGBoost", "LSTM", "GRU", "Transformer"]
+    classical_set = {"Random Forest", "SVM", "XGBoost"}
 
-    acc_means = [d[m]["accuracy"]["mean"] * 100.0 for m in models]
-    acc_err_lo = [(d[m]["accuracy"]["mean"] - d[m]["accuracy"]["ci95"][0]) * 100.0 for m in models]
-    acc_err_hi = [(d[m]["accuracy"]["ci95"][1] - d[m]["accuracy"]["mean"]) * 100.0 for m in models]
+    def extract_stats(source_dict, is_ibmq_task=False):
+        accs, a_lo, a_hi = [], [], []
+        aucs, u_lo, u_hi = [], [], []
+        for m in models:
+            blk = (
+                source_dict["classical"]["models"][m]
+                if (is_ibmq_task and m in classical_set)
+                else (source_dict["sequence"][m] if is_ibmq_task else source_dict[m])
+            )
+            am = blk["accuracy"]["mean"] * 100.0
+            accs.append(am)
+            a_lo.append(am - blk["accuracy"]["ci95"][0] * 100.0)
+            a_hi.append(blk["accuracy"]["ci95"][1] * 100.0 - am)
 
-    auc_means = [d[m]["roc_auc"]["mean"] * 100.0 for m in models]
-    auc_err_lo = [(d[m]["roc_auc"]["mean"] - d[m]["roc_auc"]["ci95"][0]) * 100.0 for m in models]
-    auc_err_hi = [(d[m]["roc_auc"]["ci95"][1] - d[m]["roc_auc"]["mean"]) * 100.0 for m in models]
+            um = blk["roc_auc"]["mean"] * 100.0
+            aucs.append(um)
+            u_lo.append(um - blk["roc_auc"]["ci95"][0] * 100.0)
+            u_hi.append(blk["roc_auc"]["ci95"][1] * 100.0 - um)
+        return accs, a_lo, a_hi, aucs, u_lo, u_hi
+
+    series = [
+        ("ANU Optical vs. MT19937", "#2B5B84", "#1A3A54", extract_stats(d_anu, False)),
+        ("HCL IBMQ vs. MT19937", "#D95F02", "#8A3B00", extract_stats(d_ibmq["tasks"]["ibmq_vs_mersenne"], True)),
+        ("HCL IBMQ vs. ANU Optical", "#1E6B43", "#124229", extract_stats(d_ibmq["tasks"]["ibmq_vs_anu"], True)),
+    ]
 
     x = np.arange(len(models))
-    width = 0.36
+    width = 0.26
+    offsets = [-width, 0.0, width]
 
-    fig, ax = plt.subplots(figsize=(8.8, 4.4))
-    b1 = ax.bar(
-        x - width / 2,
-        acc_means,
-        width,
-        yerr=[acc_err_lo, acc_err_hi],
-        capsize=3.5,
-        label="Accuracy (%)",
-        color="#2B5B84",
-        edgecolor="#1A3A54",
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.0, 4.7), sharey=True)
+
+    for offset, (label, fc, ec, st) in zip(offsets, series):
+        accs, a_lo, a_hi, aucs, u_lo, u_hi = st
+        ax1.bar(
+            x + offset, accs, width, yerr=[a_lo, a_hi], capsize=3.0,
+            label=label, color=fc, edgecolor=ec,
+        )
+        ax2.bar(
+            x + offset, aucs, width, yerr=[u_lo, u_hi], capsize=3.0,
+            label=label, color=fc, edgecolor=ec,
+        )
+
+    for ax, metric_idx, panel_title, ylabel in [
+        (ax1, 0, "(a) Classification Accuracy (%)", "Accuracy (%)"),
+        (ax2, 3, "(b) ROC-AUC (x 100)", "ROC-AUC (x 100)"),
+    ]:
+        ax.axhline(50.0, color="#B22222", linestyle="--", linewidth=1.3, label="Random Chance (50.0%)")
+        all_vals = [v for _, _, _, st in series for v in st[metric_idx]]
+        rng_txt = f"Observed Range Across All 18 Runs:\n{min(all_vals):.2f}% – {max(all_vals):.2f}% (Chance = 50.00%)"
+        ax.text(
+            0.02, 0.96, rng_txt, transform=ax.transAxes, ha="left", va="top", fontsize=7.9,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="#F4F7FB", edgecolor="#2B5B84", alpha=0.95),
+        )
+        ax.set_xticks(x)
+        ax.set_xticklabels(models, fontsize=8.8)
+        ax.set_ylim(41, 60)
+        ax.set_ylabel(ylabel)
+        ax.set_title(panel_title)
+
+    ax1.legend(loc="upper right", fontsize=7.8, frameon=True)
+    ax2.legend(loc="upper right", fontsize=7.8, frameon=True)
+    fig.suptitle(
+        "Attack A: Multi-QRNG vs. MT19937 Distinguishability Across Six ML/DL Architectures (Mean and 95% CI)",
+        y=1.02,
     )
-    b2 = ax.bar(
-        x + width / 2,
-        auc_means,
-        width,
-        yerr=[auc_err_lo, auc_err_hi],
-        capsize=3.5,
-        label="ROC-AUC (x100)",
-        color="#7A9E9F",
-        edgecolor="#3F5E5F",
-    )
-    ax.axhline(50.0, color="#B22222", linestyle="--", linewidth=1.3, label="Random Chance (50.0%)")
-
-    for bar, val, ehi in zip(b1, acc_means, acc_err_hi):
-        ax.text(bar.get_x() + bar.get_width() / 2, val + ehi + 0.55, f"{val:.2f}%", ha="center", va="bottom", fontsize=7.6)
-    for bar, val, ehi in zip(b2, auc_means, auc_err_hi):
-        ax.text(bar.get_x() + bar.get_width() / 2, val + ehi + 0.55, f"{val:.2f}", ha="center", va="bottom", fontsize=7.6)
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(models)
-    ax.set_ylim(38, 60)
-    ax.set_ylabel("Score (% / ROC-AUC x 100)")
-    ax.set_title("Attack A Level 1: ANU QRNG vs. Mersenne Twister Distinguishability (Mean and 95% CI)")
-    ax.legend(loc="upper right", frameon=True)
 
     out = os.path.join(FIGURES_DIR, "fig5_1_attack_a_rng.png")
     fig.savefig(out)
@@ -277,10 +305,12 @@ def make_fig5_1_attack_a_rng():
 
 def make_fig5_2_clean_vs_tm_vs_ct():
     configs = [
-        ("Linux i9 Recollect\n(seed=42, Orig)", "decrypt_leak_5000_linux_i9_recollect.json"),
-        ("Linux i9 Fresh Key\n(seed=1337, Orig)", "decrypt_leak_5000_linux_i9_seed1337.json"),
-        ("Apple M2 arm64\n(seed=42, Orig)", "decrypt_leak_5000_mac_arm64.json"),
-        ("Linux i9 Branch-Free\n(seed=42, NumPy CT)", "decrypt_ct_leak_5000.json"),
+        ("Linux ANU\n(s42, Orig)", "decrypt_leak_5000_linux_i9_recollect.json"),
+        ("Linux ANU\n(s1337, Orig)", "decrypt_leak_5000_linux_i9_seed1337.json"),
+        ("Mac ANU\n(s42, Orig)", "decrypt_leak_5000_mac_arm64.json"),
+        ("Mac IBMQ\n(s42, Orig)", "decrypt_leak_5000_ibmq_mac_arm64.json"),
+        ("Linux ANU\n(s42, CT)", "decrypt_ct_leak_5000.json"),
+        ("Mac IBMQ\n(s42, CT)", "decrypt_ct_leak_5000_ibmq_mac_arm64.json"),
     ]
 
     labels, base_vals = [], []
@@ -320,32 +350,36 @@ def make_fig5_2_clean_vs_tm_vs_ct():
         tm_r2_err.append(trb["real"]["r2"]["ci95"][1] - tr_m)
 
     x = np.arange(len(labels))
-    w = 0.34
+    w = 0.35
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 4.9))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.2))
 
     # Left panel: Accuracy
     bars_c = ax1.bar(
-        x - w / 2, clean_acc, w, yerr=clean_err, capsize=3.5,
+        x - w / 2, clean_acc, w, yerr=clean_err, capsize=3.2,
         label="Clean Uninstrumented (2 feat)", color="#2B5B84", edgecolor="#1A3A54"
     )
     bars_t = ax1.bar(
-        x + w / 2, tm_acc, w, yerr=tm_err, capsize=3.5,
+        x + w / 2, tm_acc, w, yerr=tm_err, capsize=3.2,
         label="tracemalloc Instrumented (4 feat)", color="#D95F02", edgecolor="#8A3B00"
     )
 
     for i, bv in enumerate(base_vals):
-        ax1.plot([i - 0.42, i + 0.42], [bv, bv], color="#333333", ls="--", lw=1.3,
-                 label="Majority Baseline" if i == 0 else None)
-        ax1.text(i, bv - 2.3, f"Base {bv:.2f}%", ha="center", va="top", fontsize=7.5, color="#333333")
+        ax1.plot([i - 0.42, i + 0.42], [bv, bv], color="#222222", ls="--", lw=1.4,
+                 label="Majority Baseline" if i == 0 else None, zorder=5)
+        ax1.text(
+            i, 46.2, f"Base\n{bv:.2f}%", ha="center", va="bottom", fontsize=7.2, color="#111111",
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="#BBBBBB", alpha=0.92),
+            zorder=6,
+        )
 
-    for b, val in zip(bars_c, clean_acc):
-        ax1.text(b.get_x() + b.get_width() / 2 - 0.03, val + 1.2, f"{val:.2f}%", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
-    for b, val in zip(bars_t, tm_acc):
-        ax1.text(b.get_x() + b.get_width() / 2 + 0.03, val + 1.2, f"{val:.2f}%", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+    for b, val, ehi in zip(bars_c, clean_acc, clean_err):
+        ax1.text(b.get_x() + b.get_width() / 2 - 0.05, val + ehi + 1.0, f"{val:.2f}%", ha="center", va="bottom", fontsize=6.9, fontweight="bold")
+    for b, val, ehi in zip(bars_t, tm_acc, tm_err):
+        ax1.text(b.get_x() + b.get_width() / 2 + 0.05, val + ehi + 1.0, f"{val:.2f}%", ha="center", va="bottom", fontsize=6.9, fontweight="bold")
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels, fontsize=8.4)
+    ax1.set_xticklabels(labels, fontsize=8.0)
     ax1.set_ylim(44, 102)
     ax1.set_ylabel("Best 5x10 CV Accuracy (%)")
     ax1.set_title("(a) Classification Accuracy (95% CI)")
@@ -353,32 +387,32 @@ def make_fig5_2_clean_vs_tm_vs_ct():
 
     # Right panel: R^2
     rc_bars = ax2.bar(
-        x - w / 2, clean_r2, w, yerr=clean_r2_err, capsize=3.5,
+        x - w / 2, clean_r2, w, yerr=clean_r2_err, capsize=3.2,
         label="Clean Uninstrumented (2 feat)", color="#2B5B84", edgecolor="#1A3A54"
     )
     rt_bars = ax2.bar(
-        x + w / 2, tm_r2, w, yerr=tm_r2_err, capsize=3.5,
+        x + w / 2, tm_r2, w, yerr=tm_r2_err, capsize=3.2,
         label="tracemalloc Instrumented (4 feat)", color="#D95F02", edgecolor="#8A3B00"
     )
     ax2.axhline(0.0, color="#333333", lw=1.1, ls="--")
 
-    for b, val in zip(rc_bars, clean_r2):
+    for b, val, ehi in zip(rc_bars, clean_r2, clean_r2_err):
         va = "bottom" if val >= 0 else "top"
-        dy = 0.025 if val >= 0 else -0.028
-        ax2.text(b.get_x() + b.get_width() / 2 - 0.03, val + dy, f"{val:+.3f}", ha="center", va=va, fontsize=7.6)
-    for b, val in zip(rt_bars, tm_r2):
+        dy = (ehi + 0.022) if val >= 0 else -0.028
+        ax2.text(b.get_x() + b.get_width() / 2 - 0.02, val + dy, f"{val:+.3f}", ha="center", va=va, fontsize=7.1)
+    for b, val, ehi in zip(rt_bars, tm_r2, tm_r2_err):
         va = "bottom" if val >= 0 else "top"
-        dy = 0.025 if val >= 0 else -0.028
-        ax2.text(b.get_x() + b.get_width() / 2 + 0.03, val + dy, f"{val:+.3f}", ha="center", va=va, fontsize=7.6)
+        dy = (ehi + 0.022) if val >= 0 else -0.028
+        ax2.text(b.get_x() + b.get_width() / 2 + 0.02, val + dy, f"{val:+.3f}", ha="center", va=va, fontsize=7.1)
 
     ax2.set_xticks(x)
-    ax2.set_xticklabels(labels, fontsize=8.4)
+    ax2.set_xticklabels(labels, fontsize=8.0)
     ax2.set_ylim(-0.09, 0.98)
     ax2.set_ylabel("Best Continuous Regression R²")
     ax2.set_title("(b) Continuous Secret-Weight Prediction R²")
     ax2.legend(loc="upper right", fontsize=8.0, frameon=True)
 
-    fig.suptitle("Toy QEQSKE decrypt_it: Clean Timing vs. tracemalloc Observer Effect vs. Branch-Free NumPy", y=1.02)
+    fig.suptitle("Toy QEQSKE decrypt_it (ANU & HCL IBMQ): Clean Timing vs. tracemalloc vs. Branch-Free NumPy", y=1.02)
     out = os.path.join(FIGURES_DIR, "fig5_2_clean_vs_tm_vs_ct.png")
     fig.savefig(out)
     plt.close(fig)
@@ -389,33 +423,39 @@ def make_fig5_3_spearman_by_setup():
     d_rec = load_json("decrypt_leak_5000_linux_i9_recollect.json")
     d_s1337 = load_json("decrypt_leak_5000_linux_i9_seed1337.json")
     d_mac = load_json("decrypt_leak_5000_mac_arm64.json")
+    d_ibmq = load_json("decrypt_leak_5000_ibmq_mac_arm64.json")
     d_ct = load_json("decrypt_ct_leak_5000.json")
+    d_ct_ibmq = load_json("decrypt_ct_leak_5000_ibmq_mac_arm64.json")
     d_sr = load_json("stress_test_traces_5000.json")
     d_ml_s42 = load_json("mlkem512_decrypt_leak_5000.json")
     d_ml_q42 = load_json("mlkem512_qeqske_decrypt_leak_5000.json")
     d_ml_s1337 = load_json("mlkem512_linux_i9_seed1337_decrypt_leak_5000.json")
     d_ml_q1337 = load_json("mlkem512_qeqske_linux_i9_seed1337_decrypt_leak_5000.json")
+    d_ml_ibmq = load_json("mlkem512_qeqske_ibmq_mac_arm64_decrypt_leak_5000.json")
 
     entries = [
         ("Toy Orig (Linux i9, seed=42, tracemalloc)", d_rec["tracemalloc_instrumented_4feat"]["correlations"]["tm_dec_timing_us"], "#D95F02"),
         ("Toy Orig (Linux i9, seed=1337, Clean)", d_s1337["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#B22222"),
         ("Toy Orig (Linux i9 Recollect, seed=42, Clean)", d_rec["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#B22222"),
         ("Alice-Bob Receiver Orig (Mac M2, Clean)", d_sr["signal_correlations"]["dec_timing_us"]["correlation"], "#B22222"),
-        ("Toy Orig (Mac M2, seed=42, Clean)", d_mac["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#B22222"),
+        ("Toy Orig (Mac M2, HCL IBMQ, Clean)", d_ibmq["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#B22222"),
+        ("Toy Orig (Mac M2, ANU, Clean)", d_mac["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#B22222"),
         ("Alice-Bob Localhost TCP RTT (Orig)", d_sr["signal_correlations"]["net_rtt_us"]["correlation"], "#E69F00"),
         ("Alice-Bob Localhost TCP RTT (NumPy CT)", d_sr["signal_correlations"]["net_ct_rtt_us"]["correlation"], "#1E6B43"),
         ("Alice-Bob Sender Encrypt (Mac M2, Clean)", d_sr["signal_correlations"]["enc_timing_us"]["correlation"], "#2B5B84"),
-        ("Toy Branch-Free NumPy CT (Linux i9, Clean)", d_ct["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#1E6B43"),
+        ("Toy Branch-Free NumPy CT (Mac M2, IBMQ)", d_ct_ibmq["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#1E6B43"),
+        ("Toy Branch-Free NumPy CT (Linux i9, ANU)", d_ct["clean_uninstrumented"]["correlations"]["dec_timing_us"], "#1E6B43"),
         ("ML-KEM-512 Standard (seed=42, Clean)", d_ml_s42["decaps_clean"]["correlations_vs_secret_weight"]["dec_timing_us"], "#2B5B84"),
         ("ML-KEM-512 QEQSKE-Var (seed=42, Clean)", d_ml_q42["decaps_clean"]["correlations_vs_secret_weight"]["dec_timing_us"], "#2B5B84"),
         ("ML-KEM-512 Standard (seed=1337, Clean)", d_ml_s1337["decaps_clean"]["correlations_vs_secret_weight"]["dec_timing_us"], "#2B5B84"),
         ("ML-KEM-512 QEQSKE-Var (seed=1337, Clean)", d_ml_q1337["decaps_clean"]["correlations_vs_secret_weight"]["dec_timing_us"], "#2B5B84"),
+        ("ML-KEM-512 QEQSKE-Var (Mac M2, IBMQ)", d_ml_ibmq["decaps_clean"]["correlations_vs_secret_weight"]["dec_timing_us"], "#2B5B84"),
     ]
 
     entries = entries[::-1]  # bottom to top
     y = np.arange(len(entries))
 
-    fig, ax = plt.subplots(figsize=(9.5, 5.8))
+    fig, ax = plt.subplots(figsize=(9.8, 6.6))
     ax.axvline(0.0, color="#333333", linestyle="--", linewidth=1.2)
     ax.axvspan(-0.04, 0.04, color="#E8EEF5", alpha=0.6, label="|ρ| <= 0.04 null band")
 
@@ -655,11 +695,14 @@ def make_fig5_7_toy_vs_mlkem_detrend():
     d_rec = load_json("decrypt_leak_5000_linux_i9_recollect.json")
     d_s1337 = load_json("decrypt_leak_5000_linux_i9_seed1337.json")
     d_mac = load_json("decrypt_leak_5000_mac_arm64.json")
+    d_ibmq = load_json("decrypt_leak_5000_ibmq_mac_arm64.json")
     d_ct = load_json("decrypt_ct_leak_5000.json")
+    d_ct_ibmq = load_json("decrypt_ct_leak_5000_ibmq_mac_arm64.json")
     d_ml42 = load_json("mlkem512_decrypt_leak_5000.json")
     d_q42 = load_json("mlkem512_qeqske_decrypt_leak_5000.json")
     d_ml1337 = load_json("mlkem512_linux_i9_seed1337_decrypt_leak_5000.json")
     d_q1337 = load_json("mlkem512_qeqske_linux_i9_seed1337_decrypt_leak_5000.json")
+    d_qibmq = load_json("mlkem512_qeqske_ibmq_mac_arm64_decrypt_leak_5000.json")
     dc = load_json("mlkem512_detrend_comparison.json")
 
     def toy_margin(d):
@@ -671,18 +714,21 @@ def make_fig5_7_toy_vs_mlkem_detrend():
         return (cb["real"]["accuracy"]["mean"] - d["targets"]["weight_majority_baseline"]) * 100.0
 
     comp_items = [
-        ("Toy Orig (Linux s42)", toy_margin(d_rec), "#B22222"),
-        ("Toy Orig (Linux s1337)", toy_margin(d_s1337), "#B22222"),
-        ("Toy Orig (Mac M2 s42)", toy_margin(d_mac), "#B22222"),
-        ("Toy NumPy CT (s42)", toy_margin(d_ct), "#1E6B43"),
+        ("Toy Orig (Linux ANU s42)", toy_margin(d_rec), "#B22222"),
+        ("Toy Orig (Linux ANU s1337)", toy_margin(d_s1337), "#B22222"),
+        ("Toy Orig (Mac ANU s42)", toy_margin(d_mac), "#B22222"),
+        ("Toy Orig (Mac IBMQ)", toy_margin(d_ibmq), "#B22222"),
+        ("Toy CT (Linux ANU)", toy_margin(d_ct), "#1E6B43"),
+        ("Toy CT (Mac IBMQ)", toy_margin(d_ct_ibmq), "#1E6B43"),
         ("ML-KEM Std (s42)", ml_margin(d_ml42), "#2B5B84"),
         ("ML-KEM QEQSKE (s42)", ml_margin(d_q42), "#2B5B84"),
         ("ML-KEM Std (s1337)", ml_margin(d_ml1337), "#2B5B84"),
         ("ML-KEM QEQSKE (s1337)", ml_margin(d_q1337), "#2B5B84"),
+        ("ML-KEM QEQSKE (IBMQ)", ml_margin(d_qibmq), "#2B5B84"),
     ]
     toy_zeros = 8.0 - d_rec["targets"]["secret_weight_mean"]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 5.0))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.2))
 
     x1 = np.arange(len(comp_items))
     margins = [m for _, m, _ in comp_items]
@@ -692,19 +738,19 @@ def make_fig5_7_toy_vs_mlkem_detrend():
     for b, m in zip(bars, margins):
         va = "bottom" if m >= 0 else "top"
         dy = 0.35 if m >= 0 else -0.35
-        ax1.text(b.get_x() + b.get_width() / 2, m + dy, f"{m:+.2f}", ha="center", va=va, fontsize=7.8, fontweight="bold")
+        ax1.text(b.get_x() + b.get_width() / 2, m + dy, f"{m:+.2f}", ha="center", va=va, fontsize=7.4, fontweight="bold")
 
     ax1.text(
-        0.97, 0.94,
+        0.98, 0.95,
         f"Dense NTT s_hat zeros (out of 512):\n"
         f"ML-KEM Std: {d_ml42['targets']['s_hat_zero_mean']:.2f} (s42), {d_ml1337['targets']['s_hat_zero_mean']:.2f} (s1337)\n"
-        f"QEQSKE-Var: {d_q42['targets']['s_hat_zero_mean']:.2f} (s42), {d_q1337['targets']['s_hat_zero_mean']:.2f} (s1337)\n"
+        f"QEQSKE-Var: {d_q42['targets']['s_hat_zero_mean']:.2f} (s42), {d_q1337['targets']['s_hat_zero_mean']:.2f} (s1337), {d_qibmq['targets']['s_hat_zero_mean']:.2f} (IBMQ)\n"
         f"(vs. {toy_zeros:.2f}/8 zeros in raw toy s)",
-        transform=ax1.transAxes, ha="right", va="top", fontsize=7.7,
+        transform=ax1.transAxes, ha="right", va="top", fontsize=7.5,
         bbox=dict(boxstyle="round,pad=0.35", facecolor="#F4F7FB", edgecolor="#2B5B84")
     )
     ax1.set_xticks(x1)
-    ax1.set_xticklabels([l for l, _, _ in comp_items], fontsize=8.0, rotation=24, ha="right")
+    ax1.set_xticklabels([l for l, _, _ in comp_items], fontsize=7.8, rotation=26, ha="right")
     ax1.set_ylim(-2.6, 17.5)
     ax1.set_ylabel("Accuracy Margin Over Majority Baseline (pp)")
     ax1.set_title("(a) Toy (n=4) vs. Branch-Free NumPy vs. ML-KEM-512 (n=256)")
@@ -727,14 +773,30 @@ def make_fig5_7_toy_vs_mlkem_detrend():
     for bs in (b_ssd, b_siq, b_qsd):
         for b in bs:
             val = b.get_height()
-            ax2.text(b.get_x() + b.get_width() / 2, val + 8, f"{val:.1f}", ha="center", va="bottom", fontsize=7.5)
+            x_pos = b.get_x() + b.get_width() / 2
+            y_pos = val + 8
+            if val < 40:
+                x_pos += 0.04
+                y_pos = val + 23
+            elif val < 60:
+                y_pos = val + 13
+            ax2.text(
+                x_pos,
+                y_pos,
+                f"{val:.1f}",
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                zorder=8,
+                bbox=dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="none", alpha=0.88),
+            )
 
     ax2_t = ax2.twinx()
     ax2_t.spines["top"].set_visible(False)
     drift_std = [abs(std_m[k]["drift_order_vs_timing"]["spearman_rho"]) for k, _ in modes]
     drift_qeq = [abs(qeq_m[k]["drift_order_vs_timing"]["spearman_rho"]) for k, _ in modes]
-    ax2_t.plot(x2, drift_std, "-o", color="#B22222", lw=2.0, label="Std Order Drift |ρ|")
-    ax2_t.plot(x2, drift_qeq, "--s", color="#5B3A8C", lw=1.8, label="QEQSKE Drift |ρ|")
+    ax2_t.plot(x2, drift_std, "-o", color="#B22222", lw=2.0, label="Std Order Drift |ρ|", zorder=4)
+    ax2_t.plot(x2, drift_qeq, "--s", color="#5B3A8C", lw=1.8, label="QEQSKE Drift |ρ|", zorder=4)
     ax2_t.set_ylim(-0.04, 0.62)
     ax2_t.set_ylabel("Execution-Order Drift |Spearman ρ|")
 
